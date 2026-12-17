@@ -272,7 +272,8 @@ The numbers behind this:
   Development runs from source, so that last cost is the one paid most often.
 - **The real startup fix applies with or without them.** It is AOT plus
   `-XX:AOTCache`: 2.12 s goes to 0.60 s. Qetra should ship that recipe, a
-  training run at build time, whichever way this goes.
+  training run at build time, whichever way this goes. In a real Flatpak
+  (klisi, section 4), it takes the first window from 1.84 s to 0.85 s.
 - **None of the problems in section 2 needs a wrapper per method.** The bad
   ones (1–3) are all in callback conversion and reflection, and a generated
   `connect-clicked!` only hides them because the generator hints types. Hints
@@ -294,7 +295,7 @@ functions. It is the conventions they enforced, and those are smaller:
 | a callback wrapper that catches and reports at once, and maps nil to false for boolean callbacks | items 2–3 |
 | `flags` (EnumSet from keywords or constants), maybe `strings` (`String[]`) | items 4–5 |
 | docs: `*warn-on-reflection*` in every namespace, why reflection breaks callbacks, `Out`, nil overloads | items 1, 8, 9 |
-| `dev/startup_bench.sh` and a build step that trains an AOT cache | startup |
+| `dev/startup_bench.sh`, and a Flatpak recipe that trains an AOT cache without a display, with the jar's mtime at 0 (section 4) | startup |
 
 ### Assumptions and open points
 
@@ -308,6 +309,80 @@ functions. It is the conventions they enforced, and those are smaller:
   and counter needed. It is not a survey.
 - The Govar comparison uses the 39 namespaces Qetra has. Webkit, soup and
   the `*.functions.*` namespaces would add to the wrapper side.
-- klisi is not a git repository, so nothing was changed there. It was only
-  loaded, to count reflection warnings, which needed its java-gi 0.15.0 deps
-  from Maven Central.
+- klisi's numbers in section 4 are on java-gi 0.15.0, not RC3, because that
+  is what it ships.
+
+## 4. Shipping as a Flatpak: klisi
+
+Flatpak is the target that matters. So the startup recipe was tried on a real
+app as Flathub ships it: klisi 0.6.5 (`com.ckardaris.Klisi`), on GNOME 51 and
+the openjdk25 extension (OpenJDK 25.0.5). It ships an AOT-compiled uberjar
+and runs it with plain `java -jar`. The work is on klisi's local branch
+`qetra-measurements` (not pushed), in three commits:
+
+- `KLISI_SELF_TEST=1` quits at low priority, after GTK's first redraw, either
+  once the window is up ("intro") or once a profile given on the command line
+  is shown ("profile"). The profile is a synthetic callgrind file with 500
+  functions, because valgrind is not installed here.
+- `scripts/startup-bench.sh JAR PROFILE OUT_DIR [ROUNDS]` runs the branch's
+  uberjar **inside the installed Flatpak**: its runtime, its `/app/jre`, and
+  the flags of its `/app/bin/klisi`. It measures wall time of `flatpak run`
+  from the host and java's peak RSS (`VmHWM`) inside the sandbox, over 5
+  interleaved rounds.
+- `flatpak/install.sh` gains an AOT-cache step, and `flatpak/aot-train.clj`
+  is its training run.
+
+| inside the Flatpak, best of 5 | intro | profile | peak RSS (profile) |
+|---|---|---|---|
+| as shipped: `java -jar` | 1.84 s | 3.02 s | 443 MB |
+| AppCDS, trained with a window | 1.02 s | 2.14 s | 369 MB |
+| `-XX:+AutoCreateSharedArchive` (written on first launch) | 1.07 s | 2.25 s | 391 MB |
+| AOT cache, trained with a window | **0.78 s** | **1.69 s** | 374 MB |
+| AOT cache trained with no display: namespaces + profile parse | 0.93 s | 2.26 s | 397 MB |
+| the same, + initialize the java-gi classes klisi names (`aot-train.clj`) | 0.85 s | 2.00–2.11 s | |
+
+The last row comes from two separate interleaved runs, 2.00 s and 2.11 s.
+In its own run, "as shipped" was 1.77 s / 3.07 s.
+
+What this means for a Flatpak:
+
+- **`flatpak-builder` has no display**, so a training run cannot open a
+  window. A cache trained without one still halves the time to the first
+  window (1.84 → 0.85 s), and saves about 1 s on loading a profile.
+- **OSTree installs every file with mtime 0.** The JVM rejects an AOT or CDS
+  archive whose jar's timestamp changed ("This file is not the one used while
+  building the AOT cache ... timestamp has changed"). So `install.sh` runs
+  `touch -d @0` on the jar *before* training, and trains against the
+  installed path, `/app/share/$ID/$ID.jar`. Both were checked inside the
+  sandbox: trained at mtime 0, the cache opens; trained first and reset to 0
+  after, it is rejected.
+- **An unusable cache is not fatal.** The JVM prints `[error][aot]` lines to
+  stderr and runs without it. A SerialGC JVM, which the JVM chooses itself on
+  small machines, still used a cache trained under G1.
+- **Cost:** the cache is 57 MB uncompressed, in `/app/share`.
+- **Not tried:** a real `flatpak-builder` build. Neither `flatpak-builder` nor
+  the openjdk25 SDK extension is installed here. The training run and the
+  mtime check were run in the installed app's sandbox, with display sockets
+  removed, as a stand-in.
+- **A cache trained with a window is better** (0.78 / 1.69 s). Getting one
+  means training on the user's machine: on first launch, with
+  `-XX:AOTCacheOutput` into `$XDG_CACHE_HOME`. That is untested. AppCDS has
+  this built in (`-XX:+AutoCreateSharedArchive`, 1.07 / 2.25 s), and it
+  regenerates the archive itself when the jar changes.
+
+Other things klisi showed:
+
+- **klisi's own `scripts/create-appcds.sh` trains on nothing.** It passes
+  `--warmup`, which klisi removed in b3ebec6 (2026-10-21). Since be967a3
+  (2026-11-17), an unknown option makes it exit 1 before any window. The
+  Flatpak does not use that archive; only `just run --appcds` does.
+- **Every boolean callback in klisi ends in an explicit `true` or `false`**
+  (`onKeyPressed`, `onScroll`, `idleAdd`). That is section 2's item 3,
+  handled by hand.
+- **java-gi 0.15 logs a callback's exception with no message or stack trace.**
+  On this host, `libgtksourceview-5.so.0` is missing, so `GtkSource`'s static
+  initializer fails. All klisi printed was
+  `java-gi-WARNING: java.lang.ExceptionInInitializerError in SourceFunc`, and
+  it took `-Xlog:exceptions=info` to find the cause. That is item 2 again.
+  The Flatpak runtime has the library, so this happens only when running
+  from source on this host.

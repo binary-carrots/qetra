@@ -1,0 +1,13 @@
+{:paths ["src" "generated" "examples"]
+ :deps {org.clojure/clojure {:mvn/version "1.12.3"}
+        org.java-gi/gtk {:mvn/version "1.0.0-RC3"}
+        org.java-gi/adw {:mvn/version "1.0.0-RC3"}}
+ ;; java-gi calls C through the FFM API, which must be allowed.
+ :aliases {:run {:jvm-opts ["--enable-native-access=ALL-UNNAMED"
+                        "-Dclojure.compiler.direct-linking=true"]}
+           ;; clojure -M:dev -m generate
+           :dev {:extra-paths ["dev"]
+                 :jvm-opts ["--enable-native-access=ALL-UNNAMED"
+                             "-Dclojure.compiler.direct-linking=true"]}
+           ;; AOT-compiled classes first: clojure -M:dev -e "(compile (quote hello))"
+           :aot {:extra-paths ["classes"]}}}

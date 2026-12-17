@@ -26,6 +26,8 @@ clojure -M:dev -m generate        # writes generated/ (958 namespaces, ~2 s; not
 clojure -M:dev -m load-check      # compiles all of them
 clojure -M:run -m hello           # Tapi's hello, unchanged calls
 clojure -M:run -m counter         # a defclass: a GtkBox subclass with atom-backed properties
+clojure -M:run -m hello-interop   # hello in plain java-gi interop, no generated/ (docs/THIN-LAYER.md)
+clojure -M:run -m counter-interop # counter in plain interop, qetra.class only, on Adw
 clojure -M:run -m counters        # Tapi's counters example: class actions, app actions, accels
 clojure -M:dev -m counters-check  # drives counters by its actions and prints the state
 clojure -M:dev -m bench           # Tapi's benchmark operations through Qetra

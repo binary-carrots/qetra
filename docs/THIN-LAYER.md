@@ -360,10 +360,26 @@ What this means for a Flatpak:
   stderr and runs without it. A SerialGC JVM, which the JVM chooses itself on
   small machines, still used a cache trained under G1.
 - **Cost:** the cache is 57 MB uncompressed, in `/app/share`.
-- **Not tried:** a real `flatpak-builder` build. Neither `flatpak-builder` nor
-  the openjdk25 SDK extension is installed here. The training run and the
-  mtime check were run in the installed app's sandbox, with display sockets
-  removed, as a stand-in.
+- **Confirmed in a real `flatpak-builder` build.** I built and installed the
+  Devel app (`com.ckardaris.Klisi.Devel`, branch `main`) from the branch, with
+  `org.flatpak.Builder` on the host. In the build log, the training ran and
+  initialized 104 of 104 java-gi classes. Installed, the jar and the cache
+  both have mtime 0, and the JVM opens the cache. The app through its own
+  launcher, against the same jar run without `-XX:AOTCache` (best / median
+  of 5, interleaved):
+
+  | installed Devel Flatpak | intro | profile |
+  |---|---|---|
+  | without the cache | 1.72 / 1.76 s | 2.74 / 2.91 s |
+  | **with the cache (its launcher)** | **0.82 / 0.85 s** | **2.02 / 2.05 s** |
+
+  The build was run by hand, in place of `scripts/flatpak.sh`, because `just`,
+  jinja2 and PyYAML are not in this container. These were the steps:
+  - `gen-mvn-dependencies.py`, with a stand-in `yaml` module that writes
+    JSON, which is valid YAML;
+  - the metainfo template, rendered with `sed`;
+  - `flatpak.sh`'s Devel edits to `about.clj`, made and then restored;
+  - `flatpak run org.flatpak.Builder --user --install-deps-from=flathub --install --force-clean --default-branch main build flatpak/com.ckardaris.Klisi.Devel.yml`.
 - **A cache trained with a window is better** (0.78 / 1.69 s). Getting one
   means training on the user's machine: on first launch, with
   `-XX:AOTCacheOutput` into `$XDG_CACHE_HOME`. That is untested. AppCDS has

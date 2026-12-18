@@ -70,9 +70,24 @@ section 2):
   `qetra.callback/fn`, which prints what they throw:
   `(.onClicked b (cb/fn [] ...))`. A callback returning `boolean` must
   return `true` or `false`, not nil: `(cb/fn :or false [] ... false)`.
+- **One-shot sources:** `(GLib/idleAddOnce (cb/fn [] ...))` and
+  `(GLib/timeoutAddSecondsOnce 30 (cb/fn [] ...))` run once and return
+  nothing, so there is no boolean to get wrong. This is the way to hand
+  work back to GTK's thread from a `future`. Keep `idleAdd` and
+  `timeoutAdd` for sources that repeat, or that need another priority.
+- **Signals by name:** `(.connect entry "search-changed" (fn [] ...))`,
+  or with a detail, `(.connect settings "changed::hide-read" (fn [k] ...))`.
+  This is `g_signal_connect` as the C docs show it. The fn needs no hint,
+  because `connect` takes any object. It gets the signal's arguments
+  without the emitter, and its arity must match them. A wrong arity, or a
+  throw, is logged at once as a GLib CRITICAL, with the message only and
+  no stack trace. Then the next handler runs. java-gi calls the fn by
+  reflection on each emission, so prefer `on...` for signals that fire
+  often.
 - **Flags:** `(EnumSet/of BindingFlags/SYNC_CREATE)`,
   `(EnumSet/noneOf ApplicationFlags)`. A set literal makes the call reflect.
-- **Varargs:** `(.run app ^String/1 (into-array String args))`.
+- **Varargs:** `(.run app ^String/1 (into-array String args))`; an array
+  of flags too, `^FileTest/1 (into-array FileTest [FileTest/EXISTS])`.
 - **Enums:** `Align/CENTER`, `Orientation/HORIZONTAL`.
 - **Out parameters:** `(let [w (Out.) h (Out.)] (.getSizeRequest label w h) (.get w))`.
 - **nil for an overloaded parameter:** hint a local, as in
@@ -94,6 +109,26 @@ section 2):
 - **Templates:** a handler named in the UI file (`:callbacks`) gets the
   signal's arguments *with* the emitter, then the instance, as in C; a
   java-gi `on...` callback gets them without the emitter.
+
+## Translations
+
+Not yet tried in Qetra. klisi, a java-gi app in Clojure, uses gettext
+through java-gi's `org.javagi.util.Intl`, which 1.0 still has:
+
+```clojure
+(Intl/bindtextdomain app-id "/app/share/locale")   ; where the .mo files are
+(Intl/textdomain app-id)
+(Intl/i18n "Add Feed")                             ; a string from code
+(.setTranslationDomain builder app-id)             ; strings in a UI file
+```
+
+A defclass template takes its domain from its class instead
+(`gtk_widget_class_set_translation_domain`, from `:class-init`).
+
+The `.mo` files are built from `po/` with `msgfmt` and installed under
+`share/locale/LANG/LC_MESSAGES/`. In a Flatpak, klisi also copies
+`libgettextlib-*.so` from the SDK into `/app/lib` and runs java with
+`-Djava.library.path=/app/lib`, because java-gi loads it.
 
 ## Layout
 

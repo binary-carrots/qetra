@@ -1,6 +1,7 @@
 (ns qetra.class
   "GObject classes defined in Clojure, whose state is an atom: Tapi's
-  tapi.class (on Jolt), on the JVM. A subset: :parent, :properties, :actions,
+  tapi.class (on Jolt), on the JVM: :type-name, :parent, :properties,
+  :actions, :implements, :template with :children and :callbacks,
   :class-init, :init, and a class made here as the parent of another.
 
       (class/defclass Counter
@@ -20,7 +21,10 @@
   (:refer-clojure :exclude [new instance?])
   (:require [qetra.action :as action]
             [qetra.convert :as cv]
-            [qetra.property :as prop])
+            [qetra.iface :as iface]
+            [qetra.native :as n]
+            [qetra.property :as prop]
+            [qetra.template :as template])
   (:import [java.lang.foreign Arena FunctionDescriptor Linker MemoryLayout
             MemoryLayout$PathElement MemorySegment SymbolLookup ValueLayout]
            [java.lang.invoke MethodHandle MethodHandles MethodType]
@@ -32,55 +36,23 @@
            [org.javagi.gobject.types TypeCache]))
 
 ;; ---------------------------------------------------------------------------
-;; C functions java-gi does not hand us in a usable shape, and upcalls
+;; C functions java-gi does not hand us in a usable shape
 
-(def ^:private linker (Linker/nativeLinker))
-(def ^:private gobject-lib (SymbolLookup/libraryLookup "libgobject-2.0.so.0" (Arena/global)))
+(def ^:private A n/A)
+(def ^:private I n/I)
 
-(defn- downcall ^MethodHandle [sym ^FunctionDescriptor fd]
-  (.downcallHandle linker (.get (.find ^SymbolLookup gobject-lib sym)) fd
-                   (make-array java.lang.foreign.Linker$Option 0)))
+(def ^:private notify-by-pspec (n/downcall :gobject "g_object_notify_by_pspec" nil [A A]))
 
-(def ^:private A ValueLayout/ADDRESS)
-(def ^:private I ValueLayout/JAVA_INT)
+(def ^:private report! n/report!)
 
-(def ^:private notify-by-pspec
-  (downcall "g_object_notify_by_pspec" (FunctionDescriptor/ofVoid (into-array MemoryLayout [A A]))))
-
-(defn- report! [what ^Throwable e]
-  (binding [*out* *err*]
-    (println (str "qetra.class: " what " threw: " e))
-    (.printStackTrace e)))
-
-(defn- upcall
-  "A C function pointer that calls Clojure fn `f`. An exception would end
-  the JVM, so it is printed and the call returns nothing."
-  ^MemorySegment [what f ^FunctionDescriptor fd]
-  (let [n      (count (.argumentLayouts fd))
-        safe   (fn [& args] (try (apply f args) (catch Throwable e (report! what e) nil)))
-        lookup (MethodHandles/publicLookup)
-        objs   (Class/forName "[Ljava.lang.Object;")
-        ;; C's arguments -> Object[] -> ISeq -> (.applyTo safe seq)
-        apply  (.bindTo (.findVirtual lookup clojure.lang.IFn "applyTo"
-                                      (MethodType/methodType Object clojure.lang.ISeq))
-                        safe)
-        to-seq (-> (.findStatic lookup clojure.lang.ArraySeq "create"
-                                (MethodType/methodType clojure.lang.ArraySeq objs))
-                   (.asType (MethodType/methodType clojure.lang.ISeq objs))
-                   (.asCollector objs n))
-        mh     (.asType (MethodHandles/filterReturnValue to-seq apply) (.toMethodType fd))]
-    (.upcallStub linker mh fd (Arena/global) (make-array java.lang.foreign.Linker$Option 0))))
-
-(defn- field-offset ^long [^MemoryLayout layout field]
-  (.byteOffset layout (into-array MemoryLayout$PathElement [(MemoryLayout$PathElement/groupElement ^String field)])))
+(defn- upcall [what f ^FunctionDescriptor fd]
+  (n/upcall what f (.orElse (.returnLayout fd) nil) (vec (.argumentLayouts fd))))
 
 (defn- set-vfunc! [^TypeClass klass field ^MemorySegment fnptr]
-  (let [off (field-offset (GObject$ObjectClass/getMemoryLayout) field)]
-    (.set (.reinterpret (.handle klass) 256) ValueLayout/ADDRESS off fnptr)))
+  (n/write-pointer! (.handle klass) (n/field-offset (GObject$ObjectClass/getMemoryLayout) field) fnptr))
 
 (defn- vfunc-of ^MemorySegment [^MemorySegment klass field]
-  (.get (.reinterpret klass 256) ValueLayout/ADDRESS
-        (field-offset (GObject$ObjectClass/getMemoryLayout) field)))
+  (n/read-pointer klass (n/field-offset (GObject$ObjectClass/getMemoryLayout) field)))
 
 ;; ---------------------------------------------------------------------------
 ;; State: one atom per instance, by address, from instance_init to finalize
@@ -144,6 +116,8 @@
 
 (defrecord Klass [type-name ^Type gtype props])
 
+(def ^:private klasses (ConcurrentHashMap.))   ; GType value -> Klass
+
 (defn gtype
   "The GType of a class made here, or of anything java-gi wraps."
   ^Type [x]
@@ -156,7 +130,7 @@
 
 (defn- class-init! [^TypeClass klass props pspecs class-init]
   (let [parent-finalize (vfunc-of (.handle (.peekParent klass)) "finalize")
-        call-finalize   (.downcallHandle linker parent-finalize
+        call-finalize   (.downcallHandle n/linker parent-finalize
                                          (FunctionDescriptor/ofVoid (into-array MemoryLayout [A]))
                                          (make-array java.lang.foreign.Linker$Option 0))]
     (set-vfunc! klass "set_property"
@@ -193,9 +167,23 @@
                    (.invokeWithArguments notify-by-pspec
                                          (object-array [(MemorySegment/ofAddress addr) (.handle ps)])))))))
 
+(defn- java-constructor
+  "How java-gi makes the Java object of an instance: as its parent's, or,
+  for a plain GObject implementing an interface java-gi has a Java class
+  for (ListModel), as that, so it can be passed where one is wanted."
+  [^Type parent implements]
+  (let [impl (when (= (.getValue parent) (.getValue (GObject/getType)))
+               (some iface/java-impl (keys implements)))]
+    (if impl
+      (let [c (.getConstructor ^Class impl (into-array Class [MemorySegment]))]
+        (reify java.util.function.Function
+          (apply [_ seg] (.newInstance c (object-array [seg])))))
+      (TypeCache/getConstructor parent nil))))
+
 (defn register!
   "Registers a class with GLib; `defclass` calls this."
-  [type-name {:keys [parent properties class-init init actions]}]
+  [type-name {:keys [parent properties class-init init actions implements
+                     template children callbacks]}]
   (let [parent-k (when (clojure.core/instance? Klass parent) parent)
         parent   (gtype (or parent (GObject/getType)))
         props    (vec (concat (:props parent-k)
@@ -203,6 +191,12 @@
         own      (subvec props (count (:props parent-k)))
         pspecs   (mapv param-spec own)
         all-ps   (atom nil)
+        ;; :children is a seq of names, or {name GType}: naming a type makes
+        ;; sure it is registered before GtkBuilder meets it in the UI file
+        children (if (map? children) (keys children) children)
+        _        (when (and (or children callbacks) (not template))
+                   (throw (ex-info (str type-name ": :children and :callbacks need a :template")
+                                   {:type :qetra/bad-class})))
         [cs is]  (type-sizes parent)
         t        (GObjects/typeRegisterStaticSimple
                   parent type-name (int cs)
@@ -213,6 +207,8 @@
                         ;; properties' ids after its parent's
                         (class-init! klass own pspecs
                                      (fn [klass]
+                                       (when template
+                                         (template/class-init! type-name klass template children callbacks))
                                        ;; :actions {prefix {name spec}}: install-class! for each
                                        (doseq [[prefix as] actions]
                                          (action/install-class! klass prefix as))
@@ -226,26 +222,36 @@
                               a   (atom (into {} (map (juxt :key :default)) props))]
                           (.put states (.address seg) a)
                           (watch-notify! seg props @all-ps a)
+                          (when template (template/instance-init! seg))
                           (when init (init seg)))
                         (catch Throwable e (report! "instance_init" e)))))
                   (java.util.EnumSet/noneOf TypeFlags))]
+    (doseq [[java-iface fns] implements]
+      (iface/add! type-name t java-iface fns))
     (reset! all-ps (into (vec (:pspecs parent-k)) pspecs))
     ;; java-gi wraps an instance in the Java class it has for its type, or
     ;; else guesses (an interface it implements). Ours get the parent's.
     ;; TypeCache wants a Java class for the type too: the constructor's own.
-    (let [ctor (TypeCache/getConstructor parent nil)]
+    (let [ctor (java-constructor parent implements)]
       (TypeCache/register (class ctor) t ctor (TypeCache/getTypeClassConstructor parent)))
-    (assoc (->Klass type-name t props) :pspecs @all-ps)))
+    (let [k (assoc (->Klass type-name t props) :pspecs @all-ps :children (set children))]
+      (.put klasses (.getValue t) k)
+      k)))
 
 (defmacro defclass
   "Defines `name` as a GObject class made from Clojure. Options:
+  :type-name (the GType's name, by default `name`; UI files use it),
   :parent (a GType or a class from here), :properties {key type-or-map},
   :actions {prefix {name spec}} (qetra.action/install-class!),
+  :implements {JavaInterface {vfunc fn}} (qetra.iface),
+  :template (a GResource path, or UI XML), :children (names, or {name
+  GType}; see `child`), :callbacks {handler-name fn} (qetra.template),
   :class-init (fn [klass]), :init (fn [instance-segment])."
   [name & [doc-or-opts opts]]
   (let [[doc opts] (if (string? doc-or-opts) [doc-or-opts opts] [nil doc-or-opts])]
     `(defonce ~(vary-meta name assoc :doc doc)
-       (register! ~(str name) ~opts))))
+       (let [opts# ~opts]
+         (register! (or (:type-name opts#) ~(str name)) opts#)))))
 
 (defn new
   "A new instance of class `k`, with properties from `props`."
@@ -259,3 +265,20 @@
   "Is `obj` an instance of class `k` (or of a subclass)?"
   [k obj]
   (GObjects/typeCheckInstanceIsA (TypeInstance. (.handle ^org.javagi.base.Proxy obj)) (gtype k)))
+
+(defn- type-of ^Type [obj]
+  ;; G_TYPE_FROM_INSTANCE: the class pointer first, the GType first in it
+  (let [seg (n/segment obj)]
+    (Type. (.get (.reinterpret (n/read-pointer seg 0) 8) ValueLayout/JAVA_LONG 0))))
+
+(defn child
+  "Child `k` of the template of `widget`'s class (or of a parent's made
+  here), as :children names it: the widget with that id in the UI file."
+  [widget k]
+  (loop [^Type t (type-of widget)]
+    (if (or (nil? t) (= 0 (.getValue t)))
+      (throw (ex-info (str "No template child " k) {:type :qetra/bad-child :child k}))
+      (let [klass (.get klasses (.getValue t))]
+        (if (and klass (contains? (:children klass) k))
+          (template/child widget t k)
+          (recur (GObjects/typeParent t)))))))

@@ -26,6 +26,7 @@ clojure -M:run -m hello           # a button that counts its clicks: java-gi onl
 clojure -M:run -m counter         # a defclass: a GtkBox subclass with atom-backed properties, on Adw
 clojure -M:run -m counters        # class actions, a subclass of a Clojure class, app actions, accels
 clojure -M:dev -m counters-check  # drives counters by its actions and prints the state
+clojure -M:dev -m template-check  # :type-name, :implements ListModel, a template with children and handlers
 clojure -M:dev -m bench           # Tapi's benchmark operations in java-gi interop
 HELLO_SELF_TEST=1 / COUNTER_SELF_TEST=1   click, print, close
 dev/startup_bench.sh OUT_DIR [ROUNDS] [NS...]   startup: source, AOT, AppCDS, AOT cache
@@ -79,13 +80,16 @@ section 2):
 
 | File | Lines | What |
 |------|-------|------|
-| `src/qetra/class.clj` | ~260 | `defclass` subset: `:parent`, `:properties`, `:actions`, `:class-init`, `:init`, state atom |
+| `src/qetra/class.clj` | ~285 | `defclass`: `:type-name`, `:parent`, `:properties`, `:actions`, `:implements`, `:template`/`:children`/`:callbacks`, `:class-init`, `:init`, state atom; `child` |
+| `src/qetra/iface.clj` | ~100 | interfaces a class implements, with Clojure functions in the C vtable (GListModel known; `register!` more) |
+| `src/qetra/template.clj` | ~170 | templates: a GtkBuilderScope finding handlers in `:callbacks`, one marshaller for every signal |
+| `src/qetra/native.clj` | ~100 | FFM downcalls and upcalls for the above |
 | `src/qetra/action.clj` | ~230 | `install!`, `install-class!`, `set-action!`, `set-enabled!`, `qualify`, with few checks |
 | `src/qetra/property.clj` | ~95 | `prop/get`, `prop/set!` with keywords, via GValue and GLib's enum nicks |
 | `src/qetra/variant.clj` | ~50 | GVariants of the basic types (b s i u x t d) |
 | `src/qetra/convert.clj` | ~70 | keywords <-> Java enums, sets <-> flags, for the namespaces above |
 | `examples/` | | hello, counter, counters |
-| `dev/` | | counters-check, bench, startup_bench.sh |
+| `dev/` | | counters-check, template-check, bench, startup_bench.sh |
 
 [Giran](https://github.com/binary-carrots/Giran), the GIR reader Tapi uses,
 is available should Qetra need GIR data (parameter names, docs, C names),

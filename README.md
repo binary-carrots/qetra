@@ -66,9 +66,10 @@ section 2):
   `(.onClicked b (fn [] ...))`. java-gi's callbacks do not pass the emitter,
   so close over it.
 - **A callback that throws** fails silently until `Application.run` returns,
-  and then only the last exception comes out. A callback returning
-  `boolean` must return `true` or `false`, not nil. Qetra will wrap these.
-  Until then, write callbacks with that in mind.
+  and then only the last exception comes out. Write java-gi callbacks with
+  `qetra.callback/fn`, which prints what they throw:
+  `(.onClicked b (cb/fn [] ...))`. A callback returning `boolean` must
+  return `true` or `false`, not nil: `(cb/fn :or false [] ... false)`.
 - **Flags:** `(EnumSet/of BindingFlags/SYNC_CREATE)`,
   `(EnumSet/noneOf ApplicationFlags)`. A set literal makes the call reflect.
 - **Varargs:** `(.run app ^String/1 (into-array String args))`.
@@ -86,6 +87,10 @@ section 2):
   takes parsed input (`Message/fromUri`).
 - **A C library with no GIR file** (libxml2): `qetra.ffi`, `deflib` and
   `defc`, over FFM.
+- **Template children** are typed by `class/defchildren`, `{:split
+  NavigationSplitView ...}`, given to defclass as `:children`: then
+  `(class/child self :split)` needs no hint. It must come above the code
+  that uses it.
 - **Templates:** a handler named in the UI file (`:callbacks`) gets the
   signal's arguments *with* the emitter, then the instance, as in C; a
   java-gi `on...` callback gets them without the emitter.
@@ -94,7 +99,8 @@ section 2):
 
 | File | Lines | What |
 |------|-------|------|
-| `src/qetra/class.clj` | ~285 | `defclass`: `:type-name`, `:parent`, `:properties`, `:actions`, `:implements`, `:template`/`:children`/`:callbacks`, `:class-init`, `:init`, state atom; `child` |
+| `src/qetra/class.clj` | ~340 | `defclass`: `:type-name`, `:parent`, `:properties`, `:actions`, `:implements`, `:template`/`:children`/`:callbacks`, `:class-init`, `:init`, state atom; `defchildren`, `child` |
+| `src/qetra/callback.clj` | ~40 | `cb/fn`: a callback that prints what it throws |
 | `src/qetra/iface.clj` | ~100 | interfaces a class implements, with Clojure functions in the C vtable (GListModel known; `register!` more) |
 | `src/qetra/template.clj` | ~170 | templates: a GtkBuilderScope finding handlers in `:callbacks`, one marshaller for every signal |
 | `src/qetra/native.clj` | ~100 | FFM downcalls and upcalls for the above |

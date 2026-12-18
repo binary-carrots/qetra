@@ -284,9 +284,10 @@
   (let [seg (n/segment obj)]
     (Type. (.get (.reinterpret (n/read-pointer seg 0) 8) ValueLayout/JAVA_LONG 0))))
 
-(defn child
+(defn child*
   "Child `k` of the template of `widget`'s class (or of a parent's made
-  here), as :children names it: the widget with that id in the UI file."
+  here), as :children names it: the widget with that id in the UI file.
+  See `child`."
   [widget k]
   (loop [^Type t (type-of widget)]
     (if (or (nil? t) (= 0 (.getValue t)))
@@ -295,3 +296,51 @@
         (if (and klass (contains? (:children klass) k))
           (template/child widget t k)
           (recur (GObjects/typeParent t)))))))
+
+;; ---------------------------------------------------------------------------
+;; Typed children: their Java classes, known when the code using them is
+;; compiled, so that a call on one needs no type hint
+
+(defonce ^:private child-classes (atom {}))   ; ns name -> {key Class}
+
+(defmacro defchildren
+  "Defines `name` as the map of a template's children, {key java-gi-class},
+  for defclass's :children; and makes (child x key) in this namespace (or
+  any other, for a key named once) give a widget of that class, with no
+  type hint needed:
+
+      (class/defchildren window-children
+        {:toasts ToastOverlay
+         :split  NavigationSplitView})
+
+      (.addToast (class/child self :toasts) toast)
+
+  It must come before the code that calls `child`: in a file, above the
+  handlers, which come above the defclass that names them."
+  [name m]
+  (let [classes (into {} (for [[k sym] m
+                               :let [c (resolve sym)]]
+                           (if (clojure.core/instance? Class c)
+                             [k c]
+                             (throw (ex-info (str "defchildren " name ": " k " is " sym
+                                                  ", not a Java class (a java-gi class, imported)")
+                                             {:type :qetra/bad-child :child k})))))]
+    (swap! child-classes assoc (ns-name *ns*) classes)
+    `(def ~name ~m)))
+
+(defn- child-class
+  "The class `k` was given by defchildren: in this namespace, or else in
+  any, when all that name it agree."
+  ^Class [k]
+  (or (get-in @child-classes [(ns-name *ns*) k])
+      (let [cs (distinct (keep #(get % k) (vals @child-classes)))]
+        (when (= 1 (count cs)) (first cs)))))
+
+(defmacro child
+  "Child `k` of the template of `widget` (see child*). With a literal key
+  defchildren named, the result is hinted with its class."
+  [widget k]
+  (let [form `(child* ~widget ~k)]
+    (if-let [c (and (keyword? k) (child-class k))]
+      (with-meta form {:tag (symbol (.getName ^Class c))})
+      form)))

@@ -2,7 +2,8 @@
   "Checks :type-name, :implements and templates (:template, :children,
   :callbacks) of qetra.class, in a window that closes itself.
   clojure -M:dev -m template-check"
-  (:require [qetra.class :as class])
+  (:require [qetra.callback :as cb]
+            [qetra.class :as class])
   (:import [java.util EnumSet]
            [org.gnome.adw Application ApplicationWindow]
            [org.gnome.gio ApplicationFlags ListModel]
@@ -64,13 +65,15 @@
     </template>
   </interface>")
 
+(class/defchildren check-children
+  {:label Label :button Button :other Button :list ListView})
+
 (class/defclass CheckWindow
   {:type-name  "QetraCheckWindow"
    :parent     (ApplicationWindow/getType)
    :properties {:clicks :int :swapped :int}
    :template   ui
-   :children   {:label Label :button Button :other (Button/getType)
-                :list (ListView/getType)}
+   :children   check-children
    :callbacks  {:on-clicked on-clicked :on-swapped on-swapped}})
 
 (defn- run-checks [^Application app]
@@ -84,20 +87,28 @@
     (check! "n-items" (= 3 (.getNItems ^ListModel items)))
     (check! "get-item" (= "two" (.getProperty ^GObject (.getItem ^ListModel items 1) "title")))
     (check! "item-type" (= "QetraCheckItem" (GObjects/typeName (.getItemType ^ListModel items))))
-    (check! "a template child" (= "hi" (.getLabel ^Label (class/child w :label))))
-    (let [^ListView list (class/child w :list)]
+    (check! "a template child" (= "hi" (.getLabel (class/child w :label))))
+    (let [list (class/child w :list)]
       (.setFactory list (BuilderListItemFactory/fromBytes nil (.getBytes ^String row-ui "UTF-8")))
       (.setModel list (NoSelection. ^ListModel items)))
-    (.emitClicked ^Button (class/child w :button))
-    (.emitClicked ^Button (class/child w :button))
-    (.emitClicked ^Button (class/child w :other))
+    (.emitClicked (class/child w :button))
+    (.emitClicked (class/child w :button))
+    (.emitClicked (class/child w :other))
     (check! "clicks" (= 2 (:clicks @(class/state w))))
     (check! "swapped" (= 1 (:swapped @(class/state w))))
+    ;; a callback that throws: reported, and the app goes on
+    (let [after (atom nil)]
+      (.onClicked (class/child w :button) (cb/fn [] (throw (ex-info "thrown on purpose by template-check" {}))))
+      (.onClicked (class/child w :button) (cb/fn [] (reset! after :called)))
+      (.emitClicked (class/child w :button))
+      (check! "a cb/fn that throws: the next handler still runs" (= :called @after)))
+    (check! "cb/fn returns :or's value when it throws"
+            (false? ((cb/fn :or false [] (throw (ex-info "thrown on purpose by template-check" {}))))))
     (.present w)
     (GLib/idleAdd GLib/PRIORITY_LOW
                   (fn []
                     ;; the rows were bound through <lookup type=\"QetraCheckItem\">
-                    (let [labels (loop [^Widget c (.getFirstChild ^Widget (class/child w :list)) acc []]
+                    (let [labels (loop [^Widget c (.getFirstChild (class/child w :list)) acc []]
                                    (if c
                                      (recur (.getNextSibling c)
                                             (into acc (keep (fn [^Widget x] (when (instance? Label x) (.getLabel ^Label x))))

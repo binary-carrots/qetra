@@ -27,6 +27,7 @@ clojure -M:run -m counter         # a defclass: a GtkBox subclass with atom-back
 clojure -M:run -m counters        # class actions, a subclass of a Clojure class, app actions, accels
 clojure -M:dev -m counters-check  # drives counters by its actions and prints the state
 clojure -M:dev -m template-check  # :type-name, :implements ListModel, a template with children and handlers
+clojure -M:dev -m gc-check        # instances held only by GLib survive garbage collection
 clojure -M:dev -m bench           # Tapi's benchmark operations in java-gi interop
 HELLO_SELF_TEST=1 / COUNTER_SELF_TEST=1   click, print, close
 dev/startup_bench.sh OUT_DIR [ROUNDS] [NS...]   startup: source, AOT, AppCDS, AOT cache
@@ -75,6 +76,19 @@ section 2):
 - **Out parameters:** `(let [w (Out.) h (Out.)] (.getSizeRequest label w h) (.get w))`.
 - **nil for an overloaded parameter:** hint a local, as in
   `(let [^TextTagTable t nil] (TextBuffer. t))`.
+- **Async results:** `AsyncReadyCallback` gets the result alone, with no
+  source object: `(.sendAndReadAsync session msg 0 nil (fn [^AsyncResult r] ...))`.
+  A two-argument fn throws, and the throw is swallowed, so nothing seems to
+  happen (Govar's first fetch "hung" this way).
+- **A constructor whose C function can return NULL** (`soup_message_new`
+  for an address it cannot use) still gives a Java object, around NULL,
+  with GObject criticals. Check the input first, or use a factory that
+  takes parsed input (`Message/fromUri`).
+- **A C library with no GIR file** (libxml2): `qetra.ffi`, `deflib` and
+  `defc`, over FFM.
+- **Templates:** a handler named in the UI file (`:callbacks`) gets the
+  signal's arguments *with* the emitter, then the instance, as in C; a
+  java-gi `on...` callback gets them without the emitter.
 
 ## Layout
 
@@ -84,12 +98,13 @@ section 2):
 | `src/qetra/iface.clj` | ~100 | interfaces a class implements, with Clojure functions in the C vtable (GListModel known; `register!` more) |
 | `src/qetra/template.clj` | ~170 | templates: a GtkBuilderScope finding handlers in `:callbacks`, one marshaller for every signal |
 | `src/qetra/native.clj` | ~100 | FFM downcalls and upcalls for the above |
+| `src/qetra/ffi.clj` | ~140 | `deflib`, `defc`: C functions of a library with no GIR file |
 | `src/qetra/action.clj` | ~230 | `install!`, `install-class!`, `set-action!`, `set-enabled!`, `qualify`, with few checks |
 | `src/qetra/property.clj` | ~95 | `prop/get`, `prop/set!` with keywords, via GValue and GLib's enum nicks |
 | `src/qetra/variant.clj` | ~50 | GVariants of the basic types (b s i u x t d) |
 | `src/qetra/convert.clj` | ~70 | keywords <-> Java enums, sets <-> flags, for the namespaces above |
 | `examples/` | | hello, counter, counters |
-| `dev/` | | counters-check, template-check, bench, startup_bench.sh |
+| `dev/` | | counters-check, template-check, gc-check, bench, startup_bench.sh |
 
 [Giran](https://github.com/binary-carrots/Giran), the GIR reader Tapi uses,
 is available should Qetra need GIR data (parameter names, docs, C names),

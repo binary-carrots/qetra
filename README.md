@@ -31,6 +31,20 @@ HELLO_SELF_TEST=1 / COUNTER_SELF_TEST=1   click, print, close
 dev/startup_bench.sh OUT_DIR [ROUNDS] [NS...]   startup: source, AOT, AppCDS, AOT cache
 ```
 
+## Using it
+
+Qetra is not on Clojars. Take it from git, pinned to a commit:
+
+```clojure
+{:deps {io.github.binary-carrots/qetra
+        {:git/url "https://github.com/binary-carrots/qetra.git"
+         :git/sha "<commit>"}}}
+```
+
+It brings in java-gi's `gtk` and `adw` artifacts. Run with
+`--enable-native-access=ALL-UNNAMED`. Only `src` is on the classpath; the
+examples come with the `:run` and `:dev` aliases.
+
 ## Writing an app
 
 Every app namespace starts with `(set! *warn-on-reflection* true)` and

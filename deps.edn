@@ -1,12 +1,14 @@
-{:paths ["src" "examples"]
+{;; Only src is on a dependent's classpath; the examples come with :run and :dev.
+ :paths ["src"]
  :deps {org.clojure/clojure {:mvn/version "1.12.3"}
         org.java-gi/gtk {:mvn/version "1.0.0-RC3"}
         org.java-gi/adw {:mvn/version "1.0.0-RC3"}}
  ;; java-gi calls C through the FFM API, which must be allowed.
- :aliases {:run {:jvm-opts ["--enable-native-access=ALL-UNNAMED"
+ :aliases {:run {:extra-paths ["examples"]
+                 :jvm-opts ["--enable-native-access=ALL-UNNAMED"
                         "-Dclojure.compiler.direct-linking=true"]}
            ;; clojure -M:dev -m counters-check, bench
-           :dev {:extra-paths ["dev"]
+           :dev {:extra-paths ["dev" "examples"]
                  :jvm-opts ["--enable-native-access=ALL-UNNAMED"
                              "-Dclojure.compiler.direct-linking=true"]}
            ;; AOT-compiled classes first: clojure -M:dev -e "(compile (quote hello))"

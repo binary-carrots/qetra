@@ -69,7 +69,7 @@
    :parent     (ApplicationWindow/getType)
    :properties {:clicks :int :swapped :int}
    :template   ui
-   :children   {:label (Label/getType) :button (Button/getType) :other (Button/getType)
+   :children   {:label Label :button Button :other (Button/getType)
                 :list (ListView/getType)}
    :callbacks  {:on-clicked on-clicked :on-swapped on-swapped}})
 

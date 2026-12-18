@@ -31,7 +31,7 @@
            [java.util.concurrent ConcurrentHashMap]
            [org.gnome.glib Type]
            [org.gnome.gobject GObject GObject$ObjectClass GObjects ParamFlags ParamSpec
-            TypeClass TypeQuery Value ClassInitFunc InstanceInitFunc TypeInstance TypeFlags]
+            TypeClass TypeQuery Value TypeInstance TypeFlags]
            [org.javagi.gobject ValueUtil]
            [org.javagi.gobject.types TypeCache]))
 
@@ -42,6 +42,8 @@
 (def ^:private I n/I)
 
 (def ^:private notify-by-pspec (n/downcall :gobject "g_object_notify_by_pspec" nil [A A]))
+(def ^:private register-static-simple
+  (n/downcall :gobject "g_type_register_static_simple" n/J [n/J A I A I A I]))
 
 (def ^:private report! n/report!)
 
@@ -167,6 +169,13 @@
                    (.invokeWithArguments notify-by-pspec
                                          (object-array [(MemorySegment/ofAddress addr) (.handle ps)])))))))
 
+(defn- gtype-of-class
+  "The GType of `t`, a GType or a java-gi Java class (its static getType)."
+  ^Type [t]
+  (if (clojure.core/instance? Class t)
+    (.invoke (.getMethod ^Class t "getType" (make-array Class 0)) nil (object-array 0))
+    t))
+
 (defn- java-constructor
   "How java-gi makes the Java object of an instance: as its parent's, or,
   for a plain GObject implementing an interface java-gi has a Java class
@@ -191,41 +200,45 @@
         own      (subvec props (count (:props parent-k)))
         pspecs   (mapv param-spec own)
         all-ps   (atom nil)
-        ;; :children is a seq of names, or {name GType}: naming a type makes
-        ;; sure it is registered before GtkBuilder meets it in the UI file
-        children (if (map? children) (keys children) children)
+        ;; :children is a seq of names, or {name type}: naming a type (a
+        ;; GType, or java-gi's Java class) makes sure it is registered
+        ;; before GtkBuilder meets it in the UI file
+        children (if (map? children) (do (run! gtype-of-class (vals children)) (keys children)) children)
         _        (when (and (or children callbacks) (not template))
                    (throw (ex-info (str type-name ": :children and :callbacks need a :template")
                                    {:type :qetra/bad-class})))
         [cs is]  (type-sizes parent)
-        t        (GObjects/typeRegisterStaticSimple
-                  parent type-name (int cs)
-                  (reify ClassInitFunc
-                    (run [_ klass _]
-                      (try
-                        ;; a subclass of a class made here gets its own
-                        ;; properties' ids after its parent's
-                        (class-init! klass own pspecs
-                                     (fn [klass]
-                                       (when template
-                                         (template/class-init! type-name klass template children callbacks))
-                                       ;; :actions {prefix {name spec}}: install-class! for each
-                                       (doseq [[prefix as] actions]
-                                         (action/install-class! klass prefix as))
-                                       (when class-init (class-init klass))))
-                        (catch Throwable e (report! "class_init" e)))))
-                  (int is)
-                  (reify InstanceInitFunc
-                    (run [_ inst _]
-                      (try
-                        (let [seg (.handle ^TypeInstance inst)
-                              a   (atom (into {} (map (juxt :key :default)) props))]
-                          (.put states (.address seg) a)
-                          (watch-notify! seg props @all-ps a)
-                          (when template (template/instance-init! seg))
-                          (when init (init seg)))
-                        (catch Throwable e (report! "instance_init" e)))))
-                  (java.util.EnumSet/noneOf TypeFlags))]
+        ;; class_init and instance_init are C function pointers of our
+        ;; own, for the life of the program: GLib calls them for every
+        ;; instance. Handed to java-gi's typeRegisterStaticSimple as Java
+        ;; objects, their stubs went with them when the GC took them.
+        class-init* (n/upcall (str type-name " class_init")
+                              (fn [^MemorySegment klass _]
+                                ;; a subclass of a class made here gets its
+                                ;; own properties' ids after its parent's
+                                (class-init! (TypeClass. klass) own pspecs
+                                             (fn [klass]
+                                               (when template
+                                                 (template/class-init! type-name klass template children callbacks))
+                                               ;; :actions {prefix {name spec}}: install-class! for each
+                                               (doseq [[prefix as] actions]
+                                                 (action/install-class! klass prefix as))
+                                               (when class-init (class-init klass)))))
+                              nil [A A])
+        instance-init* (n/upcall (str type-name " instance_init")
+                                 (fn [^MemorySegment seg _]
+                                   (let [a (atom (into {} (map (juxt :key :default)) props))]
+                                     (.put states (.address seg) a)
+                                     (watch-notify! seg props @all-ps a)
+                                     (when template (template/instance-init! seg))
+                                     (when init (init seg))))
+                                 nil [A A])
+        t        (Type. (with-open [arena (Arena/ofConfined)]
+                          (n/call register-static-simple (.getValue parent) (.allocateFrom arena ^String type-name)
+                                  (int cs) class-init* (int is) instance-init* (int 0))))]
+    (when (zero? (.getValue t))
+      (throw (ex-info (str "GLib did not register " type-name " (a type of that name exists?)")
+                      {:type :qetra/bad-class :type-name type-name})))
     (doseq [[java-iface fns] implements]
       (iface/add! type-name t java-iface fns))
     (reset! all-ps (into (vec (:pspecs parent-k)) pspecs))
@@ -245,7 +258,7 @@
   :actions {prefix {name spec}} (qetra.action/install-class!),
   :implements {JavaInterface {vfunc fn}} (qetra.iface),
   :template (a GResource path, or UI XML), :children (names, or {name
-  GType}; see `child`), :callbacks {handler-name fn} (qetra.template),
+  type}, a GType or java-gi class; see `child`), :callbacks {handler-name fn} (qetra.template),
   :class-init (fn [klass]), :init (fn [instance-segment])."
   [name & [doc-or-opts opts]]
   (let [[doc opts] (if (string? doc-or-opts) [doc-or-opts opts] [nil doc-or-opts])]

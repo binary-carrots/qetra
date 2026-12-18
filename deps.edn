@@ -1,11 +1,11 @@
-{:paths ["src" "generated" "examples"]
+{:paths ["src" "examples"]
  :deps {org.clojure/clojure {:mvn/version "1.12.3"}
         org.java-gi/gtk {:mvn/version "1.0.0-RC3"}
         org.java-gi/adw {:mvn/version "1.0.0-RC3"}}
  ;; java-gi calls C through the FFM API, which must be allowed.
  :aliases {:run {:jvm-opts ["--enable-native-access=ALL-UNNAMED"
                         "-Dclojure.compiler.direct-linking=true"]}
-           ;; clojure -M:dev -m generate
+           ;; clojure -M:dev -m counters-check, bench
            :dev {:extra-paths ["dev"]
                  :jvm-opts ["--enable-native-access=ALL-UNNAMED"
                              "-Dclojure.compiler.direct-linking=true"]}

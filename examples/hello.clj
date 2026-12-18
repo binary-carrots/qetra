@@ -1,58 +1,61 @@
 (ns hello
-  "Tapi's examples/hello.clj, on the JVM through Qetra. The calls are
-  the same; only the requires changed.
+  "Hello: a button that counts its clicks, in plain java-gi interop, with
+  no qetra.* at all. HELLO_SELF_TEST=1 clicks, prints and closes.
 
       clojure -M:run -m hello"
-  (:require [gio.application :as gio-app]
-            [gobject.object :as gobject]
-            [qetra.property :as prop]
-            [gtk.application :as gtk-app]
-            [gtk.box :as box]
-            [gtk.button :as button]
-            [gtk.widget :as widget]
-            [gtk.window :as window]))
+  (:import [java.util EnumSet]
+           [org.gnome.gtk Application Align Box Button Orientation Window]
+           [org.gnome.gio ApplicationFlags]
+           [org.gnome.gobject BindingFlags]))
 
-(defn- make-button []
-  (let [clicks (atom 0)]
-    (doto (button/new-with-label "Click me")
-      (widget/add-css-class! "suggested-action")
-      (widget/add-css-class! "flat")
-      ;; enums are keywords: GTK_ALIGN_CENTER
-      (prop/set! :halign :center :valign :center :tooltip-text "Counts your clicks")
-      ;; `self` is this button's own handle
-      (button/connect-clicked!
-       (fn [self]
-         (let [n (swap! clicks inc)]
-           (prop/set! self :label (str "Clicked " n (if (= 1 n) " time" " times")))))))))
+(set! *warn-on-reflection* true)
 
-(defn- activate [app]
+(defn- make-button ^Button []
+  (let [clicks (atom 0)
+        b      (Button/withLabel "Click me")]
+    (doto b
+      (.addCssClass "suggested-action")
+      (.addCssClass "flat")
+      (.setHalign Align/CENTER)
+      (.setValign Align/CENTER)
+      (.setTooltipText "Counts your clicks")
+      ;; Clojure 1.12 turns the fn into Button$ClickedCallback. The C
+      ;; signal hands the button over, java-gi's callback does not: close
+      ;; over it instead.
+      (.onClicked (fn []
+                    (let [n (swap! clicks inc)]
+                      (.setLabel b (str "Clicked " n (if (= 1 n) " time" " times")))))))))
+
+(defn- activate [^Application app]
   (let [b         (make-button)
-        rss       (doto (button/new-from-icon-name "application-rss+xml-symbolic")
-                    (widget/add-css-class! "destructive-action")
-                    (button/connect-clicked!
-                     (fn [self] (println "I am destructive:" (prop/get self :icon-name)))))
-        container (doto (box/new :horizontal 6)
-                    (box/append! b)
-                    (box/append! rss)
-                    (prop/set! :valign :center :halign :center))
-        w         (doto (window/new)
-                    (window/set-application! app)
-                    (window/set-default-size! 360 200)
-                    (window/set-child! container))]
-    (gobject/bind-property b :label w :title #{:sync-create})
-    (gobject/connect-notify! w :title (fn [self _] (println "title:" (prop/get self :title))))
-    (window/present! w)
-    ;; HELLO_SELF_TEST=1: click both buttons, print what changed, quit.
+        rss       (Button/fromIconName "application-rss+xml-symbolic")
+        _         (doto rss
+                    (.addCssClass "destructive-action")
+                    (.onClicked (fn [] (println "I am destructive:" (.getIconName rss)))))
+        container (doto (Box. Orientation/HORIZONTAL 6)
+                    (.append b)
+                    (.append rss)
+                    (.setValign Align/CENTER)
+                    (.setHalign Align/CENTER))
+        w         (doto (Window.)
+                    (.setApplication app)
+                    (.setDefaultSize 360 200)
+                    (.setChild container))]
+    ;; Flags are a java.util.Set. A literal #{...} is one at run time, but
+    ;; the compiler types it IPersistentSet and reflects: use EnumSet.
+    (.bindProperty b "label" w "title" (EnumSet/of BindingFlags/SYNC_CREATE))
+    ;; NotifyCallback's one argument is the ParamSpec.
+    (.onNotify w "title" (fn [_pspec] (println "title:" (.getTitle w))))
+    (.present w)
     (when (System/getenv "HELLO_SELF_TEST")
-      (button/emit-clicked! b)
-      (button/emit-clicked! b)
-      (button/emit-clicked! rss)
-      (println "halign" (prop/get b :halign) "label" (button/label b)
-               "visible?" (widget/visible? b) "css" (widget/css-classes b))
-      (window/close! w))))
+      (.emitClicked b)
+      (.emitClicked b)
+      (.emitClicked rss)
+      (println "halign" (str (.getHalign b)) "label" (.getLabel b)
+               "visible?" (.getVisible b) "css" (vec (.getCssClasses b)))
+      (.close w))))
 
 (defn -main [& args]
-  (let [app    (doto (gtk-app/new "org.cljgi.JvmHello" #{})
-                 (gio-app/connect-activate! activate))
-        status (gio-app/run app (cons "hello" args))]
-    (System/exit status)))
+  (let [app (Application. "org.cljgi.JvmHello" (EnumSet/noneOf ApplicationFlags))]
+    (.onActivate app (fn [] (activate app)))
+    (System/exit (.run app ^String/1 (into-array String (cons "hello" args))))))

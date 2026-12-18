@@ -1,10 +1,9 @@
 (ns bench
-  "Tapi's dev/bench.clj operations through the generated Tapi-shaped namespaces
-  over java-gi. Best of 3. clojure -M:dev -m bench"
-  (:require [gtk.widget :as widget]
-            [gtk.button :as button]
-            [gtk.box :as box]
-            [gobject.functions :as gfn]))
+  "Tapi's dev/bench.clj operations in plain java-gi interop. Best of 3.
+  clojure -M:dev -m bench"
+  (:import [org.gnome.gtk Box Button Gtk Orientation]))
+
+(set! *warn-on-reflection* true)
 
 (defmacro T [label n & body]
   `(do (dotimes [_# 1000] ~@body)
@@ -15,16 +14,16 @@
          (println (format "%-28s %10.1f ns" ~label best#)))))
 
 (defn -main [& _]
-  (org.gnome.gtk.Gtk/init)
-  (let [b  (button/new-with-label "x")
-        bx (box/new :vertical 0)
+  (Gtk/init)
+  (let [b       (Button/withLabel "x")
+        bx      (Box. Orientation/VERTICAL 0)
         counter (atom 0)]
-    (T "setter (set_margin_top)" 2000000 (widget/set-margin-top! b 3))
-    (T "getter (get_margin_top)" 2000000 (widget/margin-top b))
-    (T "new button + free" 200000 (button/new-with-label "y"))
-    (button/connect-clicked! b (fn [_] (swap! counter inc)))
-    (T "emit clicked -> handler" 1000000 (button/emit-clicked! b))
-    (T "append + remove child" 200000 (do (box/append! bx b) (box/remove! bx b)))
-    (let [x (button/new-with-label "z")]
-      (T "connect clicked" 20000 (button/connect-clicked! x (fn [_] nil)))))
+    (T "setter (set_margin_top)" 2000000 (.setMarginTop b 3))
+    (T "getter (get_margin_top)" 2000000 (.getMarginTop b))
+    (T "new button + free" 200000 (Button/withLabel "y"))
+    (.onClicked b (fn [] (swap! counter inc)))
+    (T "emit clicked -> handler" 1000000 (.emitClicked b))
+    (T "append + remove child" 200000 (do (.append bx b) (.remove bx b)))
+    (let [x (Button/withLabel "z")]
+      (T "connect clicked" 20000 (.onClicked x (fn [] nil)))))
   (shutdown-agents))

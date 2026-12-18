@@ -3,12 +3,12 @@
   clojure -M:dev -m counters-check"
   (:require [counters]
             [qetra.class :as class]
-            [qetra.variant :as variant]
-            [adw.application :as adw-app]
-            [gio.application :as gio-app]
-            [gio.action-group :as action-group]
-            [gtk.widget :as widget])
-  (:import [org.gnome.gtk Widget Application Box]))
+            [qetra.variant :as variant])
+  (:import [java.util EnumSet]
+           [org.gnome.gio ApplicationFlags]
+           [org.gnome.gtk Widget Application]))
+
+(set! *warn-on-reflection* true)
 
 (defn- children [^Widget w]
   (take-while some? (iterate #(.getNextSibling ^Widget %) (.getFirstChild w))))
@@ -36,13 +36,13 @@
     (act pages "goal.raise")
     (println "pages after goal.raise:" (st pages)
              "goal.raise on a plain counter?" (act coffee "goal.raise"))
-    (action-group/activate-action! app "new-goal" nil)
+    (.activateAction app "new-goal" nil)
     (println "after app.new-goal:" (count (filter #(class/instance? counters/Counter %) (all-widgets win))) "counters")
     (act pushups "counter.remove")
     (println "after remove:" (map st (filter #(class/instance? counters/Counter %) (all-widgets win))))
     (.close ^org.gnome.gtk.Window win)))
 
 (defn -main [& _]
-  (let [app (doto (adw-app/new "org.cljgi.CountersCheck" #{})
-              (gio-app/connect-activate! #(try (check %) (catch Throwable e (.printStackTrace e) (System/exit 1)))))]
-    (System/exit (gio-app/run app ["counters-check"]))))
+  (let [app (org.gnome.adw.Application. "org.cljgi.CountersCheck" (EnumSet/noneOf ApplicationFlags))]
+    (.onActivate app (fn [] (try (check app) (catch Throwable e (.printStackTrace e) (System/exit 1)))))
+    (System/exit (.run app ^String/1 (into-array String ["counters-check"])))))

@@ -1,22 +1,23 @@
 (ns counter
-  "A GtkBox subclass made in Clojure, on the JVM: its :count property is a
-  key of an atom, and a label shows it through a property binding.
+  "A counter with a goal: a GtkBox subclass whose properties live in an
+  atom. Only the classes come from Qetra (qetra.class): a Clojure fn cannot be a Java method, so
+  java-gi's own subclassing does not apply. Everything else is java-gi.
+  It runs as an Adw.Application in an Adw.ApplicationWindow, to exercise
+  libadwaita's classes too.
 
       clojure -M:run -m counter"
-  (:require [qetra.class :as class]
-            [qetra.property :as prop]
-            [gio.application :as gio-app]
-            [gobject.object :as gobject]
-            [gtk.application :as gtk-app]
-            [gtk.box :as box]
-            [gtk.button :as button]
-            [gtk.label :as label]
-            [gtk.widget :as widget]
-            [gtk.window :as window]))
+  (:require [qetra.class :as class])
+  (:import [java.util EnumSet]
+           [org.gnome.adw Application ApplicationWindow HeaderBar ToolbarView]
+           [org.gnome.gio ApplicationFlags]
+           [org.gnome.gobject BindingFlags]
+           [org.gnome.gtk Align Box Button Label Orientation]))
+
+(set! *warn-on-reflection* true)
 
 (class/defclass Counter
   "A box that counts."
-  {:parent     (box/gtype)
+  {:parent     (Box/getType)
    :properties {:count {:type :int :min 0}
                 :title :string}})
 
@@ -26,39 +27,45 @@
    :properties {:goal {:type :int :min 1 :default 10}}})
 
 (defn- counter [title]
-  (let [c     (class/new GoalCounter {:title title :goal 3})
-        count (label/new "")
-        plus  (button/new-from-icon-name "list-add-symbolic")]
-    (gobject/bind-property c :count count :label #{:sync-create})
-    (button/connect-clicked! plus (fn [_] (swap! (class/state c) update :count inc)))
-    (gobject/connect-notify! c :count
-                             (fn [self _]
-                               (let [{:keys [count goal]} @(class/state self)]
-                                 (widget/set-sensitive! plus (< count goal)))))
+  (let [;; class/new hands back java-gi's wrapper of the parent: a Box
+        c     ^Box (class/new GoalCounter {:title title :goal 3})
+        count (Label. "")
+        plus  (Button/fromIconName "list-add-symbolic")]
+    (.bindProperty c "count" count "label" (EnumSet/of BindingFlags/SYNC_CREATE))
+    (.onClicked plus (fn [] (swap! (class/state c) update :count inc)))
+    (.onNotify c "count"
+               (fn [_pspec]
+                 (let [{:keys [count goal]} @(class/state c)]
+                   (.setSensitive plus (< count goal)))))
     (doto c
-      (prop/set! :orientation :horizontal :spacing 6)
-      (box/append! (label/new title))
-      (box/append! count)
-      (box/append! plus))
+      (.setOrientation Orientation/HORIZONTAL)
+      (.setSpacing 6)
+      (.append (Label. ^String title))
+      (.append count)
+      (.append plus))
     [c plus]))
 
-(defn- activate [app]
-  (let [[c plus] (counter "Cups of tea")
-        w        (doto (window/new)
-                   (window/set-application! app)
-                   (window/set-title! "Counter")
-                   (window/set-child! (doto c (prop/set! :halign :center :valign :center)))
-                   (window/set-default-size! 300 120))]
-    (window/present! w)
+(defn- activate [^Application app]
+  (let [[^Box c ^Button plus] (counter "Cups of tea")
+        content (doto (ToolbarView.)
+                  (.addTopBar (HeaderBar.))
+                  (.setContent (doto c (.setHalign Align/CENTER) (.setValign Align/CENTER))))
+        w       (doto (ApplicationWindow. app)
+                  (.setTitle "Counter")
+                  (.setContent content)
+                  (.setDefaultSize 300 120))]
+    (.present w)
     (when (System/getenv "COUNTER_SELF_TEST")
-      (dotimes [_ 4] (button/emit-clicked! plus))
-      (prop/set! c :title "Mugs")
-      (println "state" @(class/state c) "count via GObject" (prop/get c :count)
-               "goal" (prop/get c :goal) "plus sensitive?" (widget/sensitive? plus)
-               "instance?" (class/instance? Counter c) (class/instance? GoalCounter (box/new :vertical 0)))
-      (window/close! w))))
+      (dotimes [_ 4] (.emitClicked plus))
+      ;; GObject.setProperty/getProperty take a property of a Clojure class
+      (.setProperty c "title" "Mugs")
+      (println "state" @(class/state c) "count via GObject" (.getProperty c "count")
+               "goal" (.getProperty c "goal") "plus sensitive?" (.getSensitive plus)
+               "instance?" (class/instance? Counter c)
+               (class/instance? GoalCounter (Box. Orientation/VERTICAL 0)))
+      (.close w))))
 
 (defn -main [& args]
-  (let [app (doto (gtk-app/new "org.cljgi.JvmCounter" #{})
-              (gio-app/connect-activate! activate))]
-    (System/exit (gio-app/run app (cons "counter" args)))))
+  (let [app (Application. "org.cljgi.JvmCounter" (EnumSet/noneOf ApplicationFlags))]
+    (.onActivate app (fn [] (activate app)))
+    (System/exit (.run app ^String/1 (into-array String (cons "counter" args))))))

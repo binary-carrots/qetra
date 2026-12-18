@@ -25,28 +25,24 @@
   Ctrl+N adds a counter, Ctrl+G a goal counter (application actions)."
   (:require [clojure.string :as str]
             [qetra.action :as action]
-            [qetra.class :as class]
-            [adw.application :as adw-app]
-            [adw.application-window :as adw-app-window]
-            [adw.header-bar :as header-bar]
-            [adw.toolbar-view :as toolbar-view]
-            [gio.application :as gio-app]
-            [gtk.box :as box]
-            [gtk.button :as button]
-            [gtk.label :as label]
-            [gtk.scrolled-window :as scrolled-window]
-            [gtk.toggle-button :as toggle-button]
-            [gtk.widget :as widget]
-            [gtk.window :as window]))
+            [qetra.class :as class])
+  (:import [java.util EnumSet]
+           [org.gnome.adw Application ApplicationWindow HeaderBar ToolbarView]
+           [org.gnome.gio ApplicationFlags]
+           [org.gnome.gtk Box Button Label Orientation ScrolledWindow ToggleButton Widget]))
+
+(set! *warn-on-reflection* true)
 
 ;; ---------------------------------------------------------------------------
 ;; Classes
 
 (defn- bump! [c n] (swap! (class/state c) update :count + n))
 
+(defn- remove-self! [^Widget c] (.remove ^Box (.getParent c) c))
+
 (class/defclass Counter
   "A tally counter: a GtkBox whose actions every instance has."
-  {:parent     (box/gtype)
+  {:parent     (Box/getType)
    :properties {:title   :string
                 :count   {:type :int :min 0}
                 :starred :boolean}
@@ -57,7 +53,7 @@
                                       :on-activate (fn [c n] (bump! c n))}
                           :reset     #(swap! (class/state %) assoc :count 0)
                           :star      {:property :starred}
-                          :remove    #(box/remove! (widget/parent %) %)}}})
+                          :remove    remove-self!}}})
 
 (class/defclass GoalCounter
   "A counter with a goal: Counter's actions, and goal.raise of its own."
@@ -74,59 +70,60 @@
 (defn- action-button
   "A button showing `icon` (a -symbolic name, else a label), tied to an
   action of counter `c`."
-  [c icon tooltip & action-args]
-  (doto (if (str/ends-with? icon "-symbolic")
-          (button/new-from-icon-name icon)
-          (button/new-with-label icon))
-    (widget/add-css-class! "flat")
-    (widget/set-tooltip-text! tooltip)
-    (as-> b (apply action/set-action! b c action-args))))
+  ^Button [c ^String icon ^String tooltip & action-args]
+  (let [b (if (str/ends-with? icon "-symbolic")
+            (Button/fromIconName icon)
+            (Button/withLabel icon))]
+    (.addCssClass b "flat")
+    (.setTooltipText b tooltip)
+    (apply action/set-action! b c action-args)
+    b))
+
+(defn- css! [^Widget w ^String cls on?]
+  (if on? (.addCssClass w cls) (.removeCssClass w cls)))
 
 (defn- show!
   "Brings the counter's labels and actions in line with its state `s`."
-  [c title-label count-label {:keys [title count starred goal]}]
-  (label/set-label! title-label title)
-  (if starred
-    (widget/add-css-class! title-label "accent")
-    (widget/remove-css-class! title-label "accent"))
-  (label/set-label! count-label (if goal (str count " / " goal) (str count)))
+  [c ^Label title-label ^Label count-label {:keys [title count starred goal]}]
+  (.setLabel title-label ^String title)
+  (css! title-label "accent" starred)
+  (.setLabel count-label (if goal (str count " / " goal) (str count)))
   ;; this counter's actions only; the others keep theirs
   (action/set-enabled! c :counter :decrement (pos? count))
   (when goal
     (let [reached? (>= count goal)]
       (action/set-enabled! c :counter :increment (not reached?))
       (action/set-enabled! c :counter :add (not reached?))
-      (if reached?
-        (widget/add-css-class! count-label "success")
-        (widget/remove-css-class! count-label "success")))))
+      (css! count-label "success" reached?))))
 
 (defn- counter
   "A new counter of class `cls` (Counter or GoalCounter), its state `init`."
-  [cls init]
-  (let [c     (class/new cls (assoc init :spacing 6))
+  ^Box [cls init]
+  (let [;; class/new answers java-gi's wrapper of the parent: a Box
+        c     ^Box (class/new cls (assoc init :spacing 6))
         goal? (class/instance? GoalCounter c)
-        star  (doto (toggle-button/new)
-                (button/set-icon-name! "starred-symbolic")
-                (widget/add-css-class! "flat")
-                (widget/set-tooltip-text! "Star")
-                ;; a boolean property action has a state: the toggle shows it
-                (action/set-action! c :counter :star))
-        title (doto (label/new "") (label/set-xalign! 0) (widget/set-hexpand! true))
-        count (doto (label/new "") (widget/add-css-class! "title-3"))]
+        star  (doto (ToggleButton.)
+                (.setIconName "starred-symbolic")
+                (.addCssClass "flat")
+                (.setTooltipText "Star"))
+        title (doto (Label. "") (.setXalign 0) (.setHexpand true))
+        count (doto (Label. "") (.addCssClass "title-3"))]
+    ;; a boolean property action has a state: the toggle shows it
+    (action/set-action! star c :counter :star)
     (doto c
-      (widget/add-css-class! "card")
-      (widget/add-css-class! "toolbar")
-      (box/append! star)
-      (box/append! title)
-      (box/append! count)
-      (box/append! (action-button c "list-remove-symbolic" "Decrement" :counter :decrement))
-      (box/append! (action-button c "list-add-symbolic" "Increment" :counter :increment))
-      (box/append! (action-button c "+5" "Add 5" :counter :add 5)))
+      (.addCssClass "card")
+      (.addCssClass "toolbar")
+      (.append star)
+      (.append title)
+      (.append count)
+      (.append (action-button c "list-remove-symbolic" "Decrement" :counter :decrement))
+      (.append (action-button c "list-add-symbolic" "Increment" :counter :increment))
+      (.append (action-button c "+5" "Add 5" :counter :add 5)))
     (when goal?
-      (box/append! c (action-button c "go-up-symbolic" "Raise the goal by 5" :goal :raise)))
+      (.append c (action-button c "go-up-symbolic" "Raise the goal by 5" :goal :raise)))
     (doto c
-      (box/append! (action-button c "edit-undo-symbolic" "Reset" :counter :reset))
-      (box/append! (action-button c "user-trash-symbolic" "Remove" :counter :remove)))
+      (.append (action-button c "edit-undo-symbolic" "Reset" :counter :reset))
+      (.append (action-button c "user-trash-symbolic" "Remove" :counter :remove)))
     ;; every change to the state, from a button or GTK (the star), redraws
     (add-watch (class/state c) ::show (fn [_ _ _ s] (show! c title count s)))
     (show! c title count @(class/state c))
@@ -135,42 +132,39 @@
 ;; ---------------------------------------------------------------------------
 ;; Window
 
-(defn- activate [app]
-  (let [list   (doto (box/new :vertical 6)
-                 (widget/set-margin-start! 12)
-                 (widget/set-margin-end! 12)
-                 (widget/set-margin-top! 6)
-                 (widget/set-margin-bottom! 12))
+(defn- activate [^Application app]
+  (let [list   (doto (Box. Orientation/VERTICAL 6)
+                 (.setMarginStart 12)
+                 (.setMarginEnd 12)
+                 (.setMarginTop 6)
+                 (.setMarginBottom 12))
         n      (atom 0)
-        add!   (fn [cls init] (box/append! list (counter cls init)))
+        add!   (fn [cls init] (.append list (counter cls init)))
         new!   (fn [cls init] (add! cls (update init :title str " " (swap! n inc))))
-        header (header-bar/new)]
+        header (HeaderBar.)]
     (action/install! app
       {:new-counter {:accels ["<Control>n"] :on-activate #(new! Counter {:title "Counter"})}
        :new-goal    {:accels ["<Control>g"] :on-activate #(new! GoalCounter {:title "Goal"})}})
-    (header-bar/pack-start! header (doto (button/new-from-icon-name "list-add-symbolic")
-                                     (widget/set-tooltip-text! "New counter (Ctrl+N)")
-                                     (action/set-action! app :new-counter)))
-    (header-bar/pack-start! header (doto (button/new-with-label "New goal")
-                                     (widget/set-tooltip-text! "New goal counter (Ctrl+G)")
-                                     (action/set-action! app :new-goal)))
+    (.packStart header (doto (Button/fromIconName "list-add-symbolic")
+                         (.setTooltipText "New counter (Ctrl+N)")
+                         (action/set-action! app :new-counter)))
+    (.packStart header (doto (Button/withLabel "New goal")
+                         (.setTooltipText "New goal counter (Ctrl+G)")
+                         (action/set-action! app :new-goal)))
     (add! Counter {:title "Coffees" :count 2})
     (add! Counter {:title "Push-ups" :starred true})
     (add! GoalCounter {:title "Pages" :count 8 :goal 10})
-    (doto (adw-app-window/new app)
-      (adw-app-window/set-content!
-       (doto (toolbar-view/new)
-         (toolbar-view/add-top-bar! header)
-         (toolbar-view/set-content!
-          (doto (scrolled-window/new)
-            (widget/set-vexpand! true)
-            (scrolled-window/set-child! list)))))
-      (window/set-title! "Counters")
-      (window/set-default-size! 560 420)
-      (window/present!))))
+    (doto (ApplicationWindow. app)
+      (.setContent (doto (ToolbarView.)
+                     (.addTopBar header)
+                     (.setContent (doto (ScrolledWindow.)
+                                    (.setVexpand true)
+                                    (.setChild list)))))
+      (.setTitle "Counters")
+      (.setDefaultSize 560 420)
+      (.present))))
 
 (defn -main [& args]
-  (let [app    (doto (adw-app/new "org.cljgi.Counters" #{})
-                 (gio-app/connect-activate! activate))
-        status (gio-app/run app (cons "counters" args))]
-    (System/exit status)))
+  (let [app (Application. "org.cljgi.Counters" (EnumSet/noneOf ApplicationFlags))]
+    (.onActivate app (fn [] (activate app)))
+    (System/exit (.run app ^String/1 (into-array String (cons "counters" args))))))

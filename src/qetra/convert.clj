@@ -1,6 +1,6 @@
 (ns qetra.convert
   "Clojure values to and from what java-gi's methods take and return.
-  The generated namespaces call these; Tapi's rules carry over from the
+  qetra.class, qetra.action and qetra.property call these; Tapi's rules carry over from the
   Jolt version: enums are keywords (GTK_ALIGN_CENTER -> :center), flags
   sets of keywords, string arrays vectors."
   (:require [clojure.string :as str])

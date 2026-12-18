@@ -1,5 +1,10 @@
 # A thin layer over java-gi: measurements
 
+**Decided 2026-12-18: the wrappers are dropped.** `main` no longer has
+`generated/` or its generator. `hello-interop` and `counter-interop` below
+are now `hello` and `counter`. The comparison here is kept as the record of
+why.
+
 Measured 2026-12-17 on branch `thin-layer`: OpenJDK 25.0.5.1, Clojure 1.12.3,
 java-gi 1.0.0-RC3, GTK 4.24.2, libadwaita 1.10.0, GLib 2.90.2, on Wayland.
 

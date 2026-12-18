@@ -3,63 +3,81 @@
 GTK4 and libadwaita for Clojure on the JVM, over
 [java-gi](https://java-gi.org). The name is Qeṭra, Aramaic for "knot".
 
-Qetra is the JVM sibling of [Tapi](https://github.com/binary-carrots/Tapi)
-(Ṭapi, "attach"), which binds GTK to Clojure on Jolt. The two may drift
-apart, but they start from the same API:
+Qetra is a thin layer. You call java-gi directly, through Clojure's Java
+interop, with java-gi's names and docs. Qetra adds what interop cannot do
+cleanly: GObject classes defined in Clojure, actions declared as data,
+properties by keyword, and helpers where callbacks and interop get awkward.
+It generates no wrapper functions (see "Why no wrappers").
 
-- **Generated namespaces have GTK's names, in both:** `gtk.button/new-with-label`,
-  `widget/visible?`, `set-label!`, `connect-clicked!`. Enums are keywords,
-  flags sets of keywords.
-- **The layer on top is Qetra's own:** `qetra.class`, `qetra.action`,
-  `qetra.property`. With the usual aliases (`class`, `action`, `prop`) an app
-  moves between the two runtimes by changing its requires only.
+Qetra is a sibling of [Tapi](https://github.com/binary-carrots/Tapi) (Ṭapi,
+"attach"), which binds GTK to Clojure on Jolt. They share no code and are not
+API-compatible: Tapi has its own generated API and follows its own runtime.
+Tapi is parked until Jolt reaches 1.0 or a stable release.
+Where the ideas carry over (`defclass`, actions as data), Qetra reimplements
+them for java-gi.
 
-**Status: early.** It started on 2026-12-17 as an experiment in Tapi's
-repository, and is not designed yet. See "Design notes" below before
-building on it.
+**Status: early.** The design is being worked out. Govar, a feed reader, is
+its test bench, shipped as a Flatpak from the start.
 
-Needs JDK 22 or later (tested on 25), Clojure 1.12, GTK 4 and libadwaita,
-with the GIR files in `/usr/share/gir-1.0`.
+Needs JDK 22 or later (tested on 25), Clojure 1.12, GTK 4 and libadwaita.
 
 ```
-clojure -M:dev -m generate        # writes generated/ (958 namespaces, ~2 s; not committed)
-clojure -M:dev -m load-check      # compiles all of them
-clojure -M:run -m hello           # Tapi's hello, unchanged calls
-clojure -M:run -m counter         # a defclass: a GtkBox subclass with atom-backed properties
-clojure -M:run -m hello-interop   # hello in plain java-gi interop, no generated/ (docs/THIN-LAYER.md)
-clojure -M:run -m counter-interop # counter in plain interop, qetra.class only, on Adw
-clojure -M:run -m counters        # Tapi's counters example: class actions, app actions, accels
+clojure -M:run -m hello           # a button that counts its clicks: java-gi only
+clojure -M:run -m counter         # a defclass: a GtkBox subclass with atom-backed properties, on Adw
+clojure -M:run -m counters        # class actions, a subclass of a Clojure class, app actions, accels
 clojure -M:dev -m counters-check  # drives counters by its actions and prints the state
-clojure -M:dev -m bench           # Tapi's benchmark operations through Qetra
+clojure -M:dev -m bench           # Tapi's benchmark operations in java-gi interop
 HELLO_SELF_TEST=1 / COUNTER_SELF_TEST=1   click, print, close
+dev/startup_bench.sh OUT_DIR [ROUNDS] [NS...]   startup: source, AOT, AppCDS, AOT cache
 ```
 
-Run `generate` first: `generated/` is built, not committed.
+## Writing an app
+
+Every app namespace starts with `(set! *warn-on-reflection* true)` and
+fixes every warning. Reflection is slow, and it also **breaks callbacks**. When a fn
+reaches a callback parameter through a reflective call, Clojure wraps it in
+a proxy that sends every interface method to the fn, and java-gi's
+`toCallback` with it. The result is an `ArityException` as soon as the
+handler is connected. A type hint fixes it. The usual places are `getChild`,
+`ListStore.getItem`, `qetra.class/new` (hint the parent class, `^Box`), and
+one-argument constructors (`(Label. ^String title)`), because every java-gi
+class also has a `(MemorySegment)` constructor.
+
+The rest, briefly (details in [docs/THIN-LAYER.md](docs/THIN-LAYER.md),
+section 2):
+
+- **Callbacks:** a fn becomes java-gi's callback interface:
+  `(.onClicked b (fn [] ...))`. java-gi's callbacks do not pass the emitter,
+  so close over it.
+- **A callback that throws** fails silently until `Application.run` returns,
+  and then only the last exception comes out. A callback returning
+  `boolean` must return `true` or `false`, not nil. Qetra will wrap these.
+  Until then, write callbacks with that in mind.
+- **Flags:** `(EnumSet/of BindingFlags/SYNC_CREATE)`,
+  `(EnumSet/noneOf ApplicationFlags)`. A set literal makes the call reflect.
+- **Varargs:** `(.run app ^String/1 (into-array String args))`.
+- **Enums:** `Align/CENTER`, `Orientation/HORIZONTAL`.
+- **Out parameters:** `(let [w (Out.) h (Out.)] (.getSizeRequest label w h) (.get w))`.
+- **nil for an overloaded parameter:** hint a local, as in
+  `(let [^TextTagTable t nil] (TextBuffer. t))`.
 
 ## Layout
 
 | File | Lines | What |
 |------|-------|------|
-| `dev/generate.clj` | ~400 | reflects over java-gi's classes and writes the binding namespaces |
-| `src/qetra/convert.clj` | ~70 | keywords <-> Java enums, sets <-> flags, arrays; reports callback exceptions |
-| `src/qetra/property.clj` | ~95 | `prop/get`, `prop/set!` with keywords, via GValue and GLib's enum nicks |
 | `src/qetra/class.clj` | ~260 | `defclass` subset: `:parent`, `:properties`, `:actions`, `:class-init`, `:init`, state atom |
 | `src/qetra/action.clj` | ~230 | `install!`, `install-class!`, `set-action!`, `set-enabled!`, `qualify`, with few checks |
+| `src/qetra/property.clj` | ~95 | `prop/get`, `prop/set!` with keywords, via GValue and GLib's enum nicks |
 | `src/qetra/variant.clj` | ~50 | GVariants of the basic types (b s i u x t d) |
+| `src/qetra/convert.clj` | ~70 | keywords <-> Java enums, sets <-> flags, for the namespaces above |
+| `examples/` | | hello, counter, counters |
+| `dev/` | | counters-check, bench, startup_bench.sh |
 
-The naming rules in `dev/generate.clj` are Tapi's (`tapi.names`), applied
-to Java method names.
+[Giran](https://github.com/binary-carrots/Giran), the GIR reader Tapi uses,
+is available should Qetra need GIR data (parameter names, docs, C names),
+which java-gi's classes do not carry.
 
 ## How it works
-
-**Bindings.** java-gi's Java names follow GIR, so Tapi's naming rules apply
-to them directly: `Button.withLabel` becomes `gtk.button/new-with-label`,
-`getVisible` becomes `visible?`, `setLabel` becomes `set-label!`, and
-`onClicked` becomes `connect-clicked!`. Java loses parameter names, so the
-generator reads them, and the C name for each docstring, from the GIR files.
-The result is 958 namespaces and about 12,000 functions. All of them compile
-with no reflection warnings. Each function is one type-hinted Java call.
-Arities come from Java overloads (`box/new` and `box/new :horizontal 6`).
 
 **Properties.** java-gi's `GObject.getProperty` throws "Unsupported enum
 type" for any enum whose Java class has not loaded yet. `qetra.property`
@@ -69,7 +87,7 @@ avoids that by going through a GValue and GLib's own enum and flags classes.
 plus virtual functions overridden as Java methods that it finds by
 reflection and calls through `java.lang.reflect.Method`. A Clojure fn is not
 such a method. `gen-class` would need AOT, and `proxy` overrides every
-method. So `qetra.class` works as Tapi does:
+method. So `qetra.class` registers the class itself:
 
 - It calls `g_type_register_static_simple` itself.
 - It writes FFM upcall stubs over Clojure fns into the class structure:
@@ -79,8 +97,9 @@ method. So `qetra.class` works as Tapi does:
   constructor. Without that, java-gi wraps a GtkBox subclass as an
   `Accessible`, and GTK warns about finalizing a floating object.
 
-So a Counter is a Box to every generated function, a subclass of a Clojure
-class works, and `swap!` notifies GTK.
+So to java-gi a Counter is a Box (`.append`, `.bindProperty`, `.onNotify`
+and `GObject.setProperty` all work on it), a subclass of a Clojure class
+works, and `swap!` notifies GTK.
 
 **Actions.** Class actions are built on java-gi's own calls.
 `WidgetClass.installAction` takes a java-gi callback, so they need no FFM of
@@ -95,59 +114,74 @@ their own. `dev/counters_check.clj` checks counters' behavior:
 
 ## Speed, startup, memory
 
-Measured 2026-12-17 against Tapi on Jolt and raw java-gi. The machine was in
-its slow state throughout (C append + remove ~1.11 µs, against the fast
-state's ~0.83 µs), and the runs alternated:
+Per call, measured 2026-12-17 against Tapi on Jolt and C, with the machine
+in its slow state throughout and the runs alternating. An app's calls are
+java-gi's, so its column applies to Qetra:
 
-| Operation | C | Tapi (Jolt) | java-gi raw | Qetra | Qetra, direct-linking |
-|---|---|---|---|---|---|
-| setter | 11.5 ns | 53.5 ns | 67 ns | 77 ns | 46.5 ns |
-| getter | 10.9 ns | 47 ns | 44 ns | 75 ns | 41.6 ns |
-| new button + free | 23.5 µs | 33.0 µs | 36.7 µs | 36.9 µs | 37.1 µs |
-| emit clicked -> handler | 0.21 µs | 1.97 µs | 1.91 µs | 2.0-2.1 µs | |
-| append + remove child | 1.11 µs | 2.96 µs | 1.32 µs | 1.30-1.44 µs | |
-| connect a handler | | 4.2 µs | 16.3 µs | 14.5-15.1 µs | |
+| Operation | C | Tapi (Jolt) | java-gi |
+|---|---|---|---|
+| setter | 11.5 ns | 53.5 ns | 67 ns |
+| getter | 10.9 ns | 47 ns | 44 ns |
+| new button + free | 23.5 µs | 33.0 µs | 36.7 µs |
+| emit clicked -> handler | 0.21 µs | 1.97 µs | 1.91 µs |
+| append + remove child | 1.11 µs | 2.96 µs | 1.32 µs |
+| connect a handler | | 4.2 µs | 16.3 µs |
 
-`-Dclojure.compiler.direct-linking=true` (in `:run` and `:dev`) removes the
-var lookup, so a generated function costs nothing over a raw java-gi call.
+`clojure -M:dev -m bench` measures the java-gi column again.
 
-Startup is where the JVM loses. These are the hello window, from launch to
-closing itself, best of 3:
+Startup is where the JVM loses, and where AOT plus JDK 25's AOT cache
+(`-XX:AOTCache`, JEP 514/515) wins it back. Hello, from launch to closing
+itself, best of 5 (docs/THIN-LAYER.md):
 
 | | wall | max RSS |
 |---|---|---|
-| Tapi on Jolt (`jolt run`) | 0.58 s | 248 MB |
-| Qetra, from source | 2.9 s | 314 MB |
-| Qetra, AOT (`:aot`, 3 MB of classes) | 2.05 s | 291 MB |
+| from source | 1.64 s | 293 MB |
+| AOT-compiled | 1.45 s | 282 MB |
+| **AOT + JDK 25 AOT cache** | **0.60 s** | **273 MB** |
+| Tapi on Jolt (`jolt run`), for comparison | 0.58 s | 248 MB |
 
-Shipping a JVM app needs a JDK 22+ runtime or a jlink image, with
-`--enable-native-access`. GraalVM native-image with FFM upcalls is untried.
+In a Flatpak, a cache trained at build time with no display took a real
+java-gi app (klisi) from 1.84 s to 0.85 s to its first window. The recipe
+(train against the installed jar, with its mtime set to 0 first, as OSTree
+installs it) is in docs/THIN-LAYER.md, section 4.
+
+## Why no wrappers
+
+Until 2026-12-18 Qetra generated about 12,000 functions in Tapi's names
+(`gtk.button/new-with-label`, `connect-clicked!`), from java-gi's classes and
+the GIR files. They were dropped:
+
+- Shipped with AOT and the AOT cache, they cost nothing at run time, but
+  they bought nothing either.
+- From source, they added 0.5 s (hello) to 1.1 s (an app Govar's size) to
+  every launch during development.
+- The problems that plain interop has are in callbacks and reflection. The
+  wrappers only hid them through their type hints, and hints plus
+  `*warn-on-reflection*` do the same.
+- They renamed java-gi's documented API into names only Qetra documented,
+  and had to be regenerated for each java-gi release.
+
+The generator is in the history (`dev/generate.clj`, before 2026-12-18).
 
 ## Design notes
 
-What the experiment taught, for the real design:
-
-- **Exceptions in callbacks.** java-gi drops a callback's exception without
-  printing anything: a handler that throws just does nothing. Generated
-  callbacks catch, print through `cv/report!`, and hand C a zero. Anything
-  else that hands java-gi a Clojure fn (qetra.action, qetra.class) must do
-  the same.
+- **Exceptions in callbacks.** Through the typed `onX` methods, java-gi
+  defers a callback's exception until the outer Java-to-C call returns, so
+  a failing handler is silent while the app runs. Everything Qetra hands
+  java-gi as a callback (qetra.action, qetra.class) catches and prints at
+  once. App callbacks need the same. That is the next helper, likely a
+  macro, which can also turn nil into false for `boolean` callbacks.
 - **Callback detection.** A java-gi callback is an interface with
-  `toCallback`, not just any interface with one abstract method. GActionGroup
-  has one abstract method; an earlier generator skipped it and about 70
-  other GObject interfaces.
-- **Varargs.** java-gi keeps C's varargs functions
-  (`Widget.activateAction(String, String, Object...)`). The generator binds
-  them as plain arities, so calling one with fewer arguments fails. The
-  `-variant` forms are the usable ones.
+  `toCallback`, not just any interface with one abstract method.
 - **Instance identity.** Per-widget tables (a widget's action groups) are
   keyed by java-gi's wrapper in a WeakHashMap. That relies on java-gi's
   InstanceCache handing back the same wrapper. Tapi keys by pointer and
-  cleans up with a weak ref; that is safer.
+  cleans up with a weak ref, which is safer.
 - **Not done.** Templates, a class's own signals, interfaces, virtual
   functions other than `set_property`, `get_property` and `finalize`, value
   checks (`:min`), GResources. All of these go through FFM or through java-gi
-  calls that take callbacks; none can use java-gi's annotation-based
+  calls that take callbacks. None can use java-gi's annotation-based
   subclassing.
-- **Startup.** 2-3 s per launch. AOT helps a little; AppCDS or native-image
-  are the next things to try.
+- **Shipping.** A JDK 22+ runtime (in a Flatpak, the openjdk extension) with
+  `--enable-native-access`, an AOT-compiled jar, and an AOT cache trained at
+  build time. GraalVM native-image with FFM upcalls is untried.

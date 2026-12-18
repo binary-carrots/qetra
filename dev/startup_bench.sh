@@ -1,28 +1,32 @@
 #!/usr/bin/env bash
-# Startup of hello (generated wrappers) against hello-interop (plain java-gi):
-# launch to the window closing itself (HELLO_SELF_TEST=1), wall time and max
-# RSS from /usr/bin/time -v. Configurations run interleaved, ROUNDS times;
-# docs/THIN-LAYER.md reports the best wall time of each.
+# Startup of examples, from source and AOT, plain, with AppCDS and with the
+# JDK 25 AOT cache: launch to the window closing itself (HELLO_SELF_TEST=1,
+# COUNTER_SELF_TEST=1), wall time and max RSS from /usr/bin/time -v.
+# Configurations run interleaved, ROUNDS times, and the summary gives the
+# best wall time of each. docs/THIN-LAYER.md has the method and the
+# 2026-12-17 results, when it compared hello with the generated wrappers.
 #
-#   dev/startup_bench.sh OUT_DIR [ROUNDS]
+#   dev/startup_bench.sh OUT_DIR [ROUNDS] [NS...]     # NS defaults to hello
 #
-# Runs from the repo root, after `clojure -M:dev -m generate`. Every
-# configuration runs from jars, because AppCDS refuses directories on the
-# class path, so the rows differ only in what they say.
+# Runs from the repo root. Every configuration runs from jars, because
+# AppCDS refuses directories on the class path, so the rows differ only in
+# what they say.
 set -euo pipefail
 OUT=${1:?usage: dev/startup_bench.sh OUT_DIR [ROUNDS]}
 ROUNDS=${2:-5}
+shift $(( $# < 2 ? $# : 2 ))
+NSS=("${@:-hello}")
 mkdir -p "$OUT"
 OUT=$(realpath "$OUT")
 
 DEPS=$(clojure -Spath | tr ':' '\n' | grep '\.jar$' | paste -sd:)
 J=(java --enable-native-access=ALL-UNNAMED -Dclojure.compiler.direct-linking=true)
-export HELLO_SELF_TEST=1
+export HELLO_SELF_TEST=1 COUNTER_SELF_TEST=1
 
 # --- build: sources jar, AOT jars, CDS archives, JDK 25 AOT caches --------
 rm -f "$OUT"/*.jar "$OUT"/*.jsa "$OUT"/*.aot
-for d in src generated examples; do (cd "$d" && zip -qr "$OUT/src.jar" .); done
-for ns in hello hello-interop; do
+for d in src examples; do (cd "$d" && zip -qr "$OUT/src.jar" .); done
+for ns in "${NSS[@]}"; do
   rm -rf "$OUT/classes-$ns"; mkdir -p "$OUT/classes-$ns"
   "${J[@]}" -cp "$OUT/classes-$ns:$OUT/src.jar:$DEPS" clojure.main \
     -e "(binding [*compile-path* \"$OUT/classes-$ns\"] (compile '$ns))" >/dev/null 2>&1
@@ -36,7 +40,7 @@ done
 
 # --- measure ------------------------------------------------------------
 configs=()
-for ns in hello hello-interop; do
+for ns in "${NSS[@]}"; do
   for kind in src aot; do
     configs+=("$ns $kind plain" "$ns $kind appcds" "$ns $kind aotcache")
   done

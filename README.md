@@ -98,7 +98,7 @@ section 2):
 | `src/qetra/iface.clj` | ~100 | interfaces a class implements, with Clojure functions in the C vtable (GListModel known; `register!` more) |
 | `src/qetra/template.clj` | ~170 | templates: a GtkBuilderScope finding handlers in `:callbacks`, one marshaller for every signal |
 | `src/qetra/native.clj` | ~100 | FFM downcalls and upcalls for the above |
-| `src/qetra/ffi.clj` | ~140 | `deflib`, `defc`: C functions of a library with no GIR file |
+| `src/qetra/ffi.clj` | ~120 | `deflib`, `defc`: C functions of a library with no GIR file |
 | `src/qetra/action.clj` | ~230 | `install!`, `install-class!`, `set-action!`, `set-enabled!`, `qualify`, with few checks |
 | `src/qetra/property.clj` | ~95 | `prop/get`, `prop/set!` with keywords, via GValue and GLib's enum nicks |
 | `src/qetra/variant.clj` | ~50 | GVariants of the basic types (b s i u x t d) |
